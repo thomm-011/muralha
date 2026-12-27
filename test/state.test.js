@@ -4,7 +4,8 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFindings, readFindings } from "../dist/state.js";
-import { startServer } from "../dist/server.js";
+import { startServer, isAllowedHost } from "../dist/server.js";
+import { request } from "node:http";
 
 test("parseFindings ignora entradas inválidas", () => {
   const raw = JSON.stringify({
@@ -82,6 +83,42 @@ test("servidor expõe os problemas do findings.json ao dashboard", async () => {
     const body = await (await fetch(`http://127.0.0.1:${s.port}/api/state`)).json();
     assert.equal(body.findings.length, 0);
     assert.equal(body.problems.length, 1);
+  } finally {
+    s.close();
+  }
+});
+
+function getWithHost(port, path, host) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, headers: { host } }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+test("isAllowedHost aceita só hosts locais na porta certa", () => {
+  assert.equal(isAllowedHost("127.0.0.1:4317", 4317), true);
+  assert.equal(isAllowedHost("localhost:4317", 4317), true);
+  assert.equal(isAllowedHost("LOCALHOST:4317", 4317), true);
+  assert.equal(isAllowedHost("[::1]:4317", 4317), true);
+  assert.equal(isAllowedHost("localhost:9999", 4317), false);
+  assert.equal(isAllowedHost("localhost", 4317), false);
+  assert.equal(isAllowedHost("evil.example:4317", 4317), false);
+  assert.equal(isAllowedHost("127.0.0.1.evil.example:4317", 4317), false);
+  assert.equal(isAllowedHost(undefined, 4317), false);
+});
+
+test("servidor recusa Host de fora (DNS rebinding)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "muralha-"));
+  const s = await startServer(root, 0);
+  try {
+    for (const path of ["/", "/api/state", "/events"]) {
+      assert.equal(await getWithHost(s.port, path, `evil.example:${s.port}`), 403);
+    }
+    assert.equal(await getWithHost(s.port, "/api/state", `localhost:${s.port}`), 200);
   } finally {
     s.close();
   }

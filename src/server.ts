@@ -10,6 +10,17 @@ export interface RunningServer {
   close(): void;
 }
 
+/**
+ * Hosts aceitos no cabeçalho Host. O servidor só escuta em 127.0.0.1, mas sem
+ * essa checagem uma página maliciosa pode usar DNS rebinding (um domínio dela
+ * passa a resolver para 127.0.0.1) e ler /api/state pelo navegador da vítima.
+ */
+export function isAllowedHost(host: string | undefined, port: number): boolean {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  return ["127.0.0.1", "localhost", "[::1]"].some((name) => h === `${name}:${port}`);
+}
+
 export async function startServer(root: string, port = 4317): Promise<RunningServer> {
   const clients = new Set<ServerResponse>();
   const stateDir = join(root, STATE_DIR);
@@ -23,7 +34,12 @@ export async function startServer(root: string, port = 4317): Promise<RunningSer
     }, 100);
   });
 
+  let boundPort = port;
   const server = createServer(async (req, res) => {
+    if (!isAllowedHost(req.headers.host, boundPort)) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("Host não permitido.\n");
+      return;
+    }
     const url = req.url ?? "/";
     if (url === "/api/state") {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
@@ -54,9 +70,10 @@ export async function startServer(root: string, port = 4317): Promise<RunningSer
   });
 
   const addr = server.address();
+  boundPort = typeof addr === "object" && addr ? addr.port : port;
   return {
     server,
-    port: typeof addr === "object" && addr ? addr.port : port,
+    port: boundPort,
     close() {
       clearTimeout(timer);
       watcher.close();
